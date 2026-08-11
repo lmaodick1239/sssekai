@@ -13,3 +13,4 @@ tmp.*
 
 .idea
 sssekai-wiki-upstream
+.gitignore_folder

@@ -15,7 +15,14 @@ logger = getLogger("abcache.fs")
 
 # Reference: https://github.com/fsspec/filesystem_spec/blame/master/fsspec/caching.py
 class UnidirectionalBlockCache(BaseCache):
-    """Block-based cache that only fetches data in one direction with a fixed block size"""
+    """Block-based cache that only fetches data in one direction with a fixed block size.
+
+    Because :class:`AbCacheFile._fetch_range` enforces strictly sequential access
+    (it asserts ``start == fetch_loc``), any block whose absolute index is less than
+    the current read position can never be requested again.  We exploit this by
+    evicting consumed blocks after every ``_fetch`` call so that memory usage stays
+    bounded to roughly one block per open file regardless of total file size.
+    """
 
     name: str = "unidirectional_blockcache"
 
@@ -41,20 +48,26 @@ class UnidirectionalBlockCache(BaseCache):
         else:
             self.nblocks = float("inf")
         self.blocks = list()
+        # Absolute block index of self.blocks[0].  Incremented as consumed
+        # blocks are evicted from the front of the list.
+        self._block_offset = 0
         self.eof = False
 
     def __fetch_block(self, block_number):
         assert block_number < self.nblocks, "block out of range"
-        while not self.eof and len(self.blocks) - 1 < block_number:
-            start = self.blocksize * len(self.blocks)
+        local_idx = block_number - self._block_offset
+        while not self.eof and local_idx >= len(self.blocks):
+            abs_idx = len(self.blocks) + self._block_offset
+            start = self.blocksize * abs_idx
             end = start + self.blocksize
             block = self.fetcher(start, end)
             if block:
                 self.blocks.append(block)
+                local_idx = block_number - self._block_offset
             else:
                 self.eof = True
-        if block_number < len(self.blocks):
-            return self.blocks[block_number]
+        if local_idx < len(self.blocks):
+            return self.blocks[local_idx]
         return b""  # EOF behavior when ignore_size is True
 
     def _fetch(self, start: int | None, stop: int | None) -> bytes:
@@ -71,12 +84,20 @@ class UnidirectionalBlockCache(BaseCache):
 
         if start_blk == end_blk:
             out = self.__fetch_block(start_blk)[start_pos:end_pos]
-            return out
         else:
             out = [self.__fetch_block(start_blk)[start_pos:]]
             out += [self.__fetch_block(blk) for blk in range(start_blk + 1, end_blk)]
             out += [self.__fetch_block(end_blk)[:end_pos]]
-            return b"".join(out)
+            out = b"".join(out)
+
+        # Evict all blocks strictly before start_blk: because _fetch_range
+        # asserts sequential access, they are permanently unreachable.
+        evict_count = start_blk - self._block_offset
+        if evict_count > 0:
+            del self.blocks[:evict_count]
+            self._block_offset += evict_count
+
+        return out
 
 
 register_cache(UnidirectionalBlockCache)
