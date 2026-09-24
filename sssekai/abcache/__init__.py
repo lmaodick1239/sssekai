@@ -1,6 +1,7 @@
+import types
 from collections import defaultdict
 from pickle import load, dump
-from typing import BinaryIO, List, Mapping, Optional, Union, Tuple
+from typing import BinaryIO, List, Mapping, Optional, Union, Tuple, get_origin, get_args
 from logging import getLogger
 from dataclasses import dataclass, fields, is_dataclass, field
 from functools import cached_property
@@ -20,9 +21,17 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
     https://stackoverflow.com/a/54769644
     https://gist.github.com/gatopeich/1efd3e1e4269e1e98fae9983bb914f22
     """
+    if d is None:
+        return None
 
-    while klass.__name__ == "Optional":
-        klass = klass.__args__[0]  # Reduce Optional[T] -> T
+    while True:
+        origin = get_origin(klass)
+        if origin is Union or (hasattr(types, "UnionType") and origin is types.UnionType):
+            args = [a for a in get_args(klass) if a is not type(None)]
+            if len(args) == 1:
+                klass = args[0]
+                continue
+        break
 
     def ensure_iterable(d):
         if isinstance(d, Mapping):
@@ -50,12 +59,23 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
                 }
             )
         )
-    if isinstance(d, list) and hasattr(klass, "__args__"):
-        return [fromdict(klass.__args__[0], di, warn_missing_fields) for di in d]
-    if isinstance(d, dict) and hasattr(klass, "__args__"):
-        return {
-            k: fromdict(klass.__args__[1], v, warn_missing_fields) for k, v in d.items()
-        }
+
+    origin = get_origin(klass)
+    args = get_args(klass)
+
+    if isinstance(d, list):
+        elem_type = args[0] if args else None
+        if elem_type:
+            return [fromdict(elem_type, di, warn_missing_fields) for di in d]
+        return list(d)
+
+    if isinstance(d, (dict, Mapping)):
+        if origin is not None and isinstance(origin, type) and issubclass(origin, (dict, Mapping)) and len(args) >= 2:
+            return {
+                k: fromdict(args[1], v, warn_missing_fields) for k, v in d.items()
+            }
+        return d
+
     return d
 
 
