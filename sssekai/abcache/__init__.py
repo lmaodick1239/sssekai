@@ -299,6 +299,10 @@ class AbCacheUserNotAuthenticatedError(Exception):
     pass
 
 
+class AbCacheCaptchaRequiredError(HTTPError):
+    pass
+
+
 class AbCache(Session):
     database: SSSekaiDatabase
 
@@ -429,6 +433,8 @@ class AbCache(Session):
                 "X-App-Hash": self.SEKAI_APP_HASH,
             }
         )
+        if self.config.app_region in {"jp"}:
+            self.headers.setdefault("x-aws-waf-token", "none")
 
     @property
     def config(self):
@@ -569,6 +575,14 @@ class AbCache(Session):
         return self.SEKAI_ISSUE_ENDPOINT + "/api/signature"
 
     @property
+    def SEKAI_CAPTCHA_ENDPOINT(self):
+        match self.config.app_region:
+            case "jp":
+                return self.SEKAI_API_ENDPOINT + "/5976531ca8df6f0921400589abb9abce?lang=ja-JP"
+            case _:
+                raise NotImplementedError
+
+    @property
     def abcache_index(self):
         return self.database.sekai_abcache_index
 
@@ -620,15 +634,23 @@ class AbCache(Session):
             packed = encrypt(packed, SEKAI_APIMANAGER_KEYSETS[self.config.app_region])
         resp = self.request(method=method, url=url, data=packed, **kwargs)
         if 400 <= resp.status_code < 600:
+            if (
+                resp.status_code == 405
+                and resp.headers.get("x-amzn-waf-action") == "captcha"
+            ):
+                raise AbCacheCaptchaRequiredError(
+                    f"AWS WAF CAPTCHA required for {method} {url}", response=resp
+                )
             # A 403 typically means our signatures/cookies or session token have expired.
             # Attempt to reauthenticate once and retry the original request. Reauth is
             # gated by `self._reauthenticating` so that the request_packed calls made
             # within update_client_headers can't recurse back into this branch, and by
             # `_allow_reauth` so that the single retry below won't reauth a second time.
             if (
-                resp.status_code == 403 or resp.status_code == 426
+                resp.status_code in (403, 426)
                 and _allow_reauth
                 and not self._reauthenticating
+                and not (resp.status_code == 426 and not resp.content)
             ):
                 logger.warning(
                     f"{method} {url} {resp.status_code}: reauthenticating and retrying once."
@@ -682,6 +704,7 @@ class AbCache(Session):
                     "PUT",
                     self.SEKAI_API_USER_AUTH,
                     data={"credential": self.SEKAI_CREDENTIAL, "deviceId": self.SEKAI_DEVICE_ID},
+                    params={"refreshUpdatedResources": "False"},
                 )
             else:
                 resp = self.request_packed(
