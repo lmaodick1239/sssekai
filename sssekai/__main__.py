@@ -502,12 +502,25 @@ def __main__():
     # set logging level
     from logging import basicConfig
 
-    basicConfig(
-        level=args.log_level,
-        format="%(asctime)s | %(levelname).1s | %(name)s %(message)s",
-        datefmt="%H:%M:%S",
-        stream=TqdmMutexStream,
-    )
+    log_format = "%(asctime)s | %(levelname).1s | %(name)s %(message)s"
+    log_datefmt = "%H:%M:%S"
+    try:
+        import coloredlogs
+
+        coloredlogs.install(
+            level=args.log_level,
+            format=log_format,
+            datefmt=log_datefmt,
+            isatty=True,
+            stream=TqdmMutexStream,
+        )
+    except ImportError:
+        basicConfig(
+            level=args.log_level,
+            format=log_format,
+            datefmt=log_datefmt,
+            stream=TqdmMutexStream,
+        )
     # override unity version
     sssekai_set_unity_version(args.unity_version)
     if "func" in args:
@@ -523,13 +536,4 @@ def __main__():
 
 
 if __name__ == "__main__":
-    import coloredlogs
-
-    coloredlogs.install(
-        level=args.log_level,
-        format="%(asctime)s | %(levelname).1s | %(name)s %(message)s",
-        datefmt="%H:%M:%S",
-        isatty=True,
-        stream=TqdmMutexStream,
-    )    
     sys.exit(__main__() or 0)
